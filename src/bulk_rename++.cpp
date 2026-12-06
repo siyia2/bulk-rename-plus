@@ -470,6 +470,7 @@ int main(int argc, char *argv[]) {
 
     if (!ni_flag) {
         flushStdin();
+        if (status != 0) std::cout << '\n';
         std::cout << "\033[1mPress enter to exit...\033[0m";
         std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
         clearScrollBuffer();
