@@ -1,7 +1,24 @@
 # bulk-rename-plus
 Tiny and Powerful C++ cmd tool to rename recursively paths on Linux, useful for batch renaming.
 
-Multithreaded at the top level with each input path being assigned to a separate thread and at the low-level where batches each consisting of 100 folders max and 1000 files max are processed by separate threads.
+The renamer scans sibling directories concurrently, one traversal depth at a time. Each scan worker plans small sibling groups locally. Larger groups share name planning across available workers in jobs of up to 512 names, even when sibling directories differ greatly in size. Sequence numbers are assigned from each sorted sibling group before its moves are applied. It completes discovery before applying changes, then renames children before their parents. At each depth, separate directories can rename concurrently, with the largest move groups scheduled first. Inside one directory, a single worker applies moves in dependency order. Use `OMP_NUM_THREADS` to limit the team size.
+
+Existing destinations are protected by Linux `renameat2(RENAME_NOREPLACE)`. Conflicting names, cycles of occupied names, unsupported filesystems and other failures are reported on stderr and produce a nonzero exit status. Independent renames can still succeed. By default, an input path containing a symlink component is skipped, including spellings such as `Alias/./`. With `-sym`, a directory link can lead outside an input tree. Each resolved directory is scanned once, and renaming an entry preserves the text stored in symlinks.
+
+`-d0` leaves directory contents alone. `-cp` can still rename the input directory itself. `-d1` includes its immediate children.
+
+### Restoring original names
+
+For exact undo, supply a **new journal file outside the rename tree** when running the original command. Use the same journal to restore names. Directory arguments to the renamer end in `/`.
+
+```sh
+bulk_rename++ -ni --journal ./photos.undo -cp lower ./Photos/
+bulk_rename++ --undo ./photos.undo
+```
+
+The journal records the original filename bytes for every successful move, including files, directories and symlink entries. Undo replays moves in reverse order, including successful moves from a partially failed batch. It stops on an occupied original name or a missing or mismatched renamed entry. Resolve the conflict and rerun the same undo command. Completed records are consumed. Keep the tree in place, avoid concurrent modifications, and use only your own trusted journal. Identity checks use device and inode numbers, which the filesystem can reuse after deletion. The journal restores names only. It is not a backup or a power-loss transaction. Recording serializes individual rename calls and syncs journal records to disk.
+
+Modes such as `rsequence` work from the current spelling, even on files renamed by another tool. If `sequence` changed `52_Intro` to `001_Intro`, then `rsequence` produces `Intro`. Running `--undo` immediately after the recorded `sequence` batch restores `52_Intro`. For example, both `A B` and `A_B` yield `A_B` under `snake`. Removing sequence prefixes, date suffixes or `.bak` can also remove text present before the batch. Case normalization, word joining, extension removal and character filters all discard information. The `reverse` case toggle uses reciprocal Unicode case pairs and preserves characters with asymmetric mappings, including Greek final sigma.
 
 Minimal I/O writes, since `v1.0.4+` it checks and renames only when necessary.
 
@@ -27,9 +44,14 @@ Renamed to upperCase: 20249 file(s) and 2124 folder(s) from 1 input path(s) in 1
 
 ## How to use:
 
-Usage: bulk_rename++ [OPTIONS] [MODE] [PATHS]
+```text
+bulk_rename++ [OPTIONS] {-c|-cp|-ce} MODE DIR/ [DIR/ ...]
+bulk_rename++ --undo FILE
+```
 
 Options: 
+- `--journal FILE` records a rename batch in a new file outside the rename tree.
+- `--undo FILE` immediately restores names from that journal. Supply the journal as its only argument.
 - `-d` stands for recursion depth level (optional).
 - `-fi` stands for exclusive file renaming (optional).
 - `-fo` stands for exclusive folder renaming (optional).
@@ -52,32 +74,34 @@ Options:
 - `reverse`    Reverse current case in names (e.g., Test => tEST)
 #### Special CASE Modes:
 - `snake`      Convert names to snakeCase (e.g., Te st => Te_st)
-- `rsnake`     Reverse snakeCase in names (e.g., Te_st => Te st)
+- `rsnake`     Replace underscores with spaces (e.g., Te_st => Te st)
 - `kebab`      Convert names to kebabCase (e.g., Te st => Te-st)
-- `rkebab`     Reverse kebabCase in names (e.g., Te-st => Te st)
+- `rkebab`     Replace hyphens with spaces (e.g., Te-st => Te st)
 - `camel`      Convert names to camelCase (e.g., Te st => teSt)
-- `rcamel`     Reverse camelCase in names (e.g., TeSt => te st)
+- `rcamel`     Split at uppercase letters and lowercase the words (e.g., TeSt => te st)
 - `pascal`     Convert names to pascalCase (e.g., Te st => TeSt)
-- `rpascal`    Reverse pascalCase in names (e.g., TeSt => Te St)
+- `rpascal`    Split at uppercase letters and lowercase the words (e.g., TeSt => te st)
 - `sentence`   Convert names to sentenceCase (e.g., Te st => Te St)
 #### Extension CASE Modes:
 - `bak`        Add .bak on file extension names (e.g., Test.txt => Test.txt.bak)
-- `rbak`       Remove .bak from file extension names (e.g., Test.txt.bak => Test.txt)
+- `rbak`       Strip the final .bak extension (e.g., Test.txt.bak => Test.txt)
 - `noext`      Remove file extensions (e.g., Test.txt => Test)
 #### Numerical CASE Modes:
-- `sequence`  Append numeric sequence to names alphabetically (e.g., Test => 001_Test)
-- `rsequence` Remove numeric sequence from names (e.g., 001_Test => Test)
+- `sequence`  With `-c`, prefix names in alphabetical order (e.g., Test => 001_Test). Each directory numbers its eligible files and folders separately. Ordering uses case-sensitive byte order after stripping an existing digits-and-underscore prefix. Ties use the original name. Each group uses at least three digits, expanding together above 999 entries.
+- `rsequence` Strip a leading run of digits followed by an underscore (e.g., 001_Test => Test)
 - `date`       Append current date to names (e.g., Test => Test_20240215)
-- `rdate`      Remove date from names (e.g., Test_20240215 => Test)
+- `rdate`      Strip an underscore and eight trailing digits (e.g., Test_20240215 => Test)
 - `rnumeric`   Remove numeric characters from names (e.g., 1Te0st2 => Test)
 #### Custom CASE Modes:
 - `rbra`       Remove [ ] { } ( ) from names (e.g., [{Test}] => Test)
-- `roperand`   Remove - + > < = * from names (e.g., =T-e+s < t > => Test)
+- `roperand`   Remove - + > < = * from names (e.g., =T-e+s<t> => Test)
 - `rspecial`   Remove special characters from names (e.g., Tes\t!@#$%^|&~`'\"\";? => Test)
-- `swap`       Swap upper-lower case for names (e.g., Test => TeSt)
-- `swapr`      Swap lower-upper case for names (e.g., Test => tEsT)
+- `swap`       Alternate letters starting uppercase (e.g., Test => TeSt)
+- `swapr`      Alternate letters starting lowercase (e.g., Test => tEsT)
 
-for more help and usage examples:
+Letter conversions use the Linux C.UTF-8 locale and simple single-code-point case mappings. Invalid UTF-8 bytes pass through unchanged in letter conversions. The `rspecial` filter keeps Unicode letters and zero-width non-control characters, including combining accents. Camel and Pascal modes and their reverse forms preserve the last file extension exactly. A leading dot alone does not start an extension.
+
+For more help and usage examples:
 
 bulk_rename++ -h or bulk_rename++ --help.
 ##### Tips:
@@ -93,3 +117,9 @@ More info here: https://wiki.winehq.org/Case_Insensitive_Filenames.
 
 
 
+
+### Tests
+
+Run `make test` to build the renamer and run all 25 CLI regression tests with the C++17 runner. Set `OMP_NUM_THREADS` to exercise a specific worker limit.
+
+To compare two builds, run `make benchmark-runner`, then `./obj/tests/benchmark_threads /path/to/old/bulk_rename++ ./bulk_rename++`. The benchmark creates temporary flat, wide, deep, four-directory and uneven trees, runs a warm-up and five timed repetitions per worker limit, and reports median elapsed milliseconds. Set `TMPDIR` to select the filesystem.

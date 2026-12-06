@@ -1,36 +1,17 @@
 // SPDX-License-Identifier: GNU General Public License v3.0 or later
 
 #include "headers.h"
+#include <clocale>
+#include "journal.h"
 
 
 // General purpose stuff
-
-// Get the number of available processor cores
-unsigned int max_threads = (omp_get_num_procs() <= 0) ? 2 : static_cast<unsigned int>(omp_get_num_procs());
 
 // Terminal blocking/unblocking
 
 // Function to flush input buffer
 void flushStdin() {
     tcflush(STDIN_FILENO, TCIFLUSH);
-}
-
-
-// Function to disable input during processing
-void disableInput() {
-    struct termios term;
-    tcgetattr(STDIN_FILENO, &term);
-    term.c_lflag &= ~(ICANON | ECHO);
-    tcsetattr(STDIN_FILENO, TCSANOW, &term);
-}
-
-
-// Function to restore normal input
-void restoreInput() {
-    struct termios term;
-    tcgetattr(STDIN_FILENO, &term);
-    term.c_lflag |= ICANON | ECHO;
-    tcsetattr(STDIN_FILENO, TCSANOW, &term);
 }
 
 
@@ -72,10 +53,14 @@ void clearScrollBuffer() {
 // Function to print help
 void print_help() {
 
-std::cout << "\nUsage: bulk_rename++ [OPTIONS] [MODE] [PATHS]\n"
-          << "Renames all files and folders under the specified path(s).\n"
+std::cout << "\nUsage: bulk_rename++ [OPTIONS] {-c|-cp|-ce} MODE DIR/ [DIR/ ...]\n"
+          << "       bulk_rename++ --undo FILE\n"
+          << "Renames all files and folders under the specified directory path(s), which must end in /.\n"
           << "\n"
+          << "Modes such as rsequence transform the current name. Use a journal to restore original names.\n"
           << "Options:\n"
+          << "  --journal FILE           Record this batch in a new file outside the rename tree\n"
+          << "  --undo FILE              Restore a recorded batch immediately. Supply only the journal.\n"
           << "  -h, --help               Print help\n"
           << "  --version                Print version\n"
           << "  -v, --verbose            Activate verbose mode for renamed (optional)\n"
@@ -98,32 +83,36 @@ std::cout << "\nUsage: bulk_rename++ [OPTIONS] [MODE] [PATHS]\n"
           << "  reverse    Reverse current Case in names (e.g., Test => tEST)\n"
           << "Special CASE Modes:\n"
           << "  snake      Convert names to snakeCase (e.g., Te st => Te_st)\n"
-          << "  rsnake     Reverse snakeCase in names (e.g., Te_st => Te st)\n"
+          << "  rsnake     Replace underscores with spaces (e.g., Te_st => Te st)\n"
           << "  kebab      Convert names to kebabCase (e.g., Te st => Te-st)\n"
-          << "  rkebab     Reverse kebabCase in names (e.g., Te-st => Te st)\n"
+          << "  rkebab     Replace hyphens with spaces (e.g., Te-st => Te st)\n"
           << "  camel      Convert names to camelCase (e.g., Te st => teSt)\n"
-          << "  rcamel     Reverse camelCase in names (e.g., TeSt => te st)\n"
+          << "  rcamel     Split at uppercase letters and lowercase the words (e.g., TeSt => te st)\n"
           << "  pascal     Convert names to pascalCase (e.g., Te st => TeSt)\n"
-          << "  rpascal    Reverse pascalCase in names (e.g., TeSt => Te St)\n"
+          << "  rpascal    Split at uppercase letters and lowercase the words (e.g., TeSt => te st)\n"
           << "  sentence   Convert names to sentenceCase (e.g., Te st => Te St)\n"
           << "Extension CASE Modes:\n"
           << "  bak        Add .bak on file extension names (e.g., Test.txt => Test.txt.bak)\n"
-          << "  rbak       Remove .bak from file extension names (e.g., Test.txt.bak => Test.txt)\n"
+          << "  rbak       Strip the final .bak extension (e.g., Test.txt.bak => Test.txt)\n"
           << "  noext      Remove file extensions (e.g., Test.txt => Test)\n"
 	  << "Numerical CASE Modes:\n"
-	  << "  sequence   Append numeric sequence to names alphabetically (e.g., Test => 001_Test)\n"
-          << "  rsequence  Remove numeric sequence from names (e.g., 001_Test => Test)\n"
+	  << "  sequence   With -c, prefix names in alphabetical order (e.g., Test => 001_Test)\n"
+          << "  rsequence  Strip a leading run of digits followed by an underscore (e.g., 001_Test => Test)\n"
 	  << "  date       Append current date to names (e.g., Test => Test_20240215)\n"
-	  << "  rdate      Remove date from names (e.g., Test_20240215 => Test)\n"
+	  << "  rdate      Strip an underscore and eight trailing digits (e.g., Test_20240215 => Test)\n"
 	  << "  rnumeric   Remove numeric characters from names (e.g., 1Te0st2 => Test)\n"
           << "Custom CASE Modes:\n"
           << "  rbra       Remove [ ] { } ( ) from names (e.g., [{Test}] => Test)\n"
           << "  roperand   Remove - + > < = * from names (e.g., =T-e+s<t> => Test)\n"
           << "  rspecial   Remove special characters from names (e.g., @T!es#$%^|&~`';?t => Test)\n"
-          << "  swap       Swap upper-lower case for names (e.g., Test => TeSt)\n"
-	  << "  swapr      Swap lower-upper case for names (e.g., Test => tEsT)\n"
+          << "  swap       Alternate letters starting uppercase (e.g., Test => TeSt)\n"
+	  << "  swapr      Alternate letters starting lowercase (e.g., Test => tEsT)\n"
           << "\n"
+          << "Undo includes successful moves from a partially failed batch. If a name conflicts,\n"
+          << "resolve the conflict and rerun --undo with the same journal.\n\n"
           << "Examples:\n"
+          << "  bulk_rename++ -ni --journal ./photos.undo -cp lower ./Photos/\n"
+          << "  bulk_rename++ --undo ./photos.undo\n"
           << "  bulk_rename++ -c lower [path1] [path2]...\n"
           << "  bulk_rename++ -d1 -cp upper [path1]\n"
           << "  bulk_rename++ -v -cp upper [path1]\n"
@@ -134,648 +123,6 @@ std::cout << "\nUsage: bulk_rename++ [OPTIONS] [MODE] [PATHS]\n"
           << "  bulk_rename++ -sym -c lower -vso [path1]\n"
           << "  bulk_rename++ -sym -fi -c title -v [path1]\n"
           << "\x1B[0m\n";
-}
-
-
-// Extension stuff
-
-// Global static transformations
-static const std::vector<std::string> transformation_commands = {
-    "lower",      // Convert to lowercase
-    "upper",      // Convert to uppercase
-    "reverse",    // Reverse the case of each character
-    "title",      // Convert to title case
-    "snake",      // Convert to snake_case
-    "rsnake",     // Reverse snake_case (replace _ with space)
-    "rspecial",   // Remove special characters
-    "rnumeric",   // Remove numeric characters
-    "rbra",       // Remove brackets
-    "roperand",   // Remove operands
-    "camel",      // Convert to camelCase
-    "rcamel",     // Reverse camelCase to space-separated
-    "kebab",      // Convert to kebab-case
-    "rkebab",     // Reverse kebab-case (replace - with space)
-    "sequence",   // Append numeric sequence prefix
-    "rsequence",  // Remove numeric sequence prefix
-    "date",       // Append current date
-    "rdate",      // Remove date suffix
-    "swap",       // swap_transform (capitalize first, then alternate)
-    "swapr",      // swapr_transform (lowercase first, then alternate)
-    "sentence",   // Convert to sentence case
-    "pascal",     // Convert to PascalCase
-    "rpascal",    // Reverse PascalCase to space-separated
-    "bak",        // Add .bak extension
-    "rbak",       // Remove .bak extension
-    "noext"       // Remove extension
-};
-
-
-// Function to rename file extensions
-void rename_extension(const std::vector<fs::path>& item_paths, const std::string& case_input, bool verbose_enabled, std::atomic<int>& files_count, size_t batch_size, bool symlinks, std::atomic<int>& skipped_file_count, bool skipped, bool skipped_only) {
-    // Local vector to store pairs of old and new paths for renaming
-    std::vector<std::pair<fs::path, fs::path>> rename_batch;
-    rename_batch.reserve(item_paths.size());
-
-    // Iterate through each item path
-    for (const auto& item_path : item_paths) {
-        // Skip symlinks unless explicitly included
-        if (fs::is_symlink(item_path) && !symlinks) {
-            ++skipped_file_count;
-            if (verbose_enabled && skipped) {
-                print_verbose_enabled("\033[0m\033[93mSkipped\033[0m \033[95msymlink_file\033[0m " + item_path.string() + " (excluded)", std::cout);
-            }
-            continue;
-        }
-
-        // Get the current extension of the file
-        std::string extension = item_path.extension().string();
-        std::string new_extension = extension;
-
-        // Check if the requested case transformation is valid and apply it
-        if (std::find(transformation_commands.begin(), transformation_commands.end(), case_input) != transformation_commands.end()) {
-            if (case_input == "lower") {
-                std::transform(extension.begin(), extension.end(), new_extension.begin(), ::tolower);
-            } else if (case_input == "upper") {
-                std::transform(extension.begin(), extension.end(), new_extension.begin(), ::toupper);
-            } else if (case_input == "reverse") {
-                std::transform(extension.begin(), extension.end(), new_extension.begin(), [](char c) {
-                    return std::islower(c) ? std::toupper(c) : std::tolower(c);
-                });
-            } else if (case_input == "title") {
-                new_extension = capitalizeFirstLetter(new_extension);
-            } else if (case_input == "bak") {
-                if (extension.length() < 4 || extension.substr(extension.length() - 4) != ".bak") {
-                    new_extension = extension + ".bak";
-                } else {
-                    new_extension = extension; // Already has .bak
-                }
-            } else if (case_input == "rbak") {
-                if (extension.length() >= 4 && extension.substr(extension.length() - 4) == ".bak") {
-                    new_extension = extension.substr(0, extension.length() - 4);
-                }
-            } else if (case_input == "noext") {
-                new_extension.clear();
-            } else if (case_input == "swap") {
-                new_extension = swap_transform(extension);
-            } else if (case_input == "swapr") {
-                new_extension = swapr_transform(extension);
-            }
-
-            if (extension == new_extension) {
-                ++skipped_file_count;
-            }
-
-            // If extension changed, create new path and add to rename batch
-            if (extension != new_extension) {
-                fs::path new_path = item_path.parent_path() / (item_path.stem().string() + new_extension);
-                rename_batch.emplace_back(item_path, new_path);
-            } else {
-                // Print skipped messages
-                if (skipped && verbose_enabled && ((!fs::is_regular_file(item_path) && !fs::is_symlink(item_path)) || (fs::is_symlink(item_path) && symlinks))) {
-                    print_verbose_enabled("\033[0m\033[93mSkipped\033[0m \033[95msymlink_file\033[0m " + item_path.string() + (extension.empty() ? " (no name change)" : " (name unchanged)"), std::cout);
-                }
-                if (verbose_enabled && skipped) {
-                    print_verbose_enabled("\033[0m\033[93mSkipped\033[0m file " + item_path.string() + (extension.empty() ? " (no extension)" : " (extension unchanged)"), std::cout);
-                }
-            }
-        }
-
-        // Batch processing: if batch size reached, rename batch and clear
-        if (rename_batch.size() >= batch_size) {
-            batch_rename_extension(rename_batch, verbose_enabled, files_count, skipped_only);
-            rename_batch.clear();
-        }
-    }
-
-    // Process remaining items in the batch if any
-    if (!rename_batch.empty()) {
-        batch_rename_extension(rename_batch, verbose_enabled, files_count, skipped_only);
-    }
-}
-
-
-
-// Function to rename a batch of file extensions using multiple threads for parallel execution
-void batch_rename_extension(const std::vector<std::pair<fs::path, fs::path>>& data, bool verbose_enabled, std::atomic<int>& files_count, bool skipped_only) {
-    int num_threads = std::min(static_cast<int>(data.size()), static_cast<int>(max_threads));
-    #pragma omp parallel for schedule(dynamic) num_threads(num_threads)
-    for (std::size_t i = 0; i < data.size(); ++i) {
-        const auto& [old_path, new_path] = data[i];
-
-        try {
-            fs::rename(old_path, new_path);
-
-            files_count.fetch_add(1, std::memory_order_relaxed);
-
-            if (verbose_enabled && !skipped_only) {
-                if (fs::is_symlink(old_path) || fs::is_symlink(new_path)) {
-                    print_verbose_enabled("\033[0m\033[92mRenamed\033[0m \033[95msymlink_file\033[0m " + old_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                } else {
-                    fs::file_status status = fs::status(new_path);
-                    if (fs::is_regular_file(status)) {
-                        print_verbose_enabled("\033[0m\033[92mRenamed\033[0m file " + old_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                    }
-                }
-            }
-        } catch (const fs::filesystem_error& e) {
-            if (e.code() == std::errc::permission_denied) {
-                if (verbose_enabled) {
-                    print_error("\033[1;91mError\033[0m: " + std::string(e.what()) + "\n", std::cerr);
-                }
-            }
-        }
-    }
-}
-
-
-// Function to search subdirs for file extensions recursively for multiple paths in parallel
-void rename_extension_path(const std::vector<std::string>& paths, const std::string& case_input, bool verbose_enabled, int depth, std::atomic<int>& files_count, size_t batch_size_files, bool symlinks, std::atomic<int>& skipped_file_count, bool skipped, bool skipped_only, bool non_interactive) {
-    // If depth is negative, set it to a very large number to effectively disable the depth limit
-    if (depth < 0) {
-        depth = std::numeric_limits<int>::max();
-    }
-
-    auto start_time = std::chrono::steady_clock::now();
-
-    int num_paths = static_cast<int>(paths.size());
-    #pragma omp parallel for schedule(dynamic) num_threads(max_threads)
-    for (int i = 0; i < num_paths; ++i) {
-        const auto& current_fs_path = paths[i];
-        std::queue<std::pair<fs::path, int>> directories;
-        directories.push({fs::path(current_fs_path), 0});
-
-        while (!directories.empty()) {
-            auto [current_path, current_depth] = directories.front();
-            directories.pop();
-
-            if (current_depth >= depth) {
-                continue;
-            }
-
-            try {
-                if (fs::is_directory(current_path)) {
-                    for (const auto& entry : fs::directory_iterator(current_path)) {
-                        if (fs::is_symlink(entry) && !symlinks) {
-                            if (verbose_enabled && skipped) {
-                                if (fs::is_directory(entry)) {
-                                    print_verbose_enabled("\033[0m\033[93mSkipped\033[0m processing \033[95msymlink_folder\033[0m " + entry.path().string() + " (excluded)", std::cout);
-                                } else {
-                                    print_verbose_enabled("\033[0m\033[93mSkipped\033[0m \033[95msymlink_file\033[0m " + entry.path().string() + " (excluded)", std::cout);
-                                }
-                            }
-                            continue;
-                        }
-
-                        if (fs::is_directory(entry)) {
-                            directories.push({entry.path(), current_depth + 1});
-                        } else if (fs::is_regular_file(entry)) {
-                            rename_extension({entry.path()}, case_input, verbose_enabled, files_count, batch_size_files, symlinks, skipped_file_count, skipped, skipped_only);
-                        }
-                    }
-                } else if (fs::is_regular_file(current_path)) {
-                    rename_extension({current_path}, case_input, verbose_enabled, files_count, batch_size_files, symlinks, skipped_file_count, skipped, skipped_only);
-                }
-            } catch (const std::exception& ex) {
-                if (verbose_enabled) {
-                    print_error("\033[1;91mError processing path\033[0m: " + current_path.string() + " - " + ex.what(), std::cerr);
-                }
-            }
-        }
-    }
-
-    auto end_time = std::chrono::steady_clock::now();
-    std::chrono::duration<double> elapsed_seconds = end_time - start_time;
-
-    if (verbose_enabled) {
-        std::cout << "\n";
-    }
-    if (!non_interactive || verbose_enabled) {
-        std::cout << "\n\033[1A\033[K\033[1mRenamed: \033[1;92m" << files_count << " file(s) \033[0;1m | Skipped: \033[1;93m" << skipped_file_count << " file(s)\033[0;1m | \033[1mFrom: \033[1;95m" << paths.size()
-                  << " input path(s) \033[0;1m" << "\n\n\033[0;1mTime Elapsed: " << std::setprecision(1)
-                  << std::fixed << elapsed_seconds.count() << "\033[1m second(s)\n\n";
-    }
-}
-
-
-// Rename file&directory stuff
-
-// Function to rename files
-void rename_file(const fs::path& item_path, const std::string& case_input, bool is_directory, bool verbose_enabled, bool transform_dirs, bool transform_files, std::atomic<int>& files_count, std::atomic<int>& dirs_count, size_t batch_size_files, bool symlinks, std::atomic<int>& skipped_file_count, std::atomic<int>& skipped_folder_count, bool skipped, bool skipped_only) {
-    if (!is_directory) {
-        if ((fs::is_symlink(item_path) && !symlinks) || !fs::is_regular_file(item_path)) {
-            // Non-regular, non-directory item (e.g. device file, socket): skip as file
-            ++skipped_file_count;
-            if (verbose_enabled && transform_files && !symlinks && skipped) {
-                print_verbose_enabled("\033[0m\033[93mSkipped\033[0m \033[95msymlink_file\033[0m " + item_path.string() + " (excluded)", std::cout);
-            }
-            return;
-        }
-    }
-
-    // Thread-local vector for renaming data
-    std::vector<std::pair<fs::path, std::string>> rename_data;
-    rename_data.reserve(batch_size_files);
-
-    // Check if the item is a directory
-    if (is_directory) {
-        for (const auto& entry : fs::directory_iterator(item_path)) {
-            rename_file(entry.path(), case_input, entry.is_directory(), verbose_enabled, transform_dirs, transform_files, files_count, dirs_count, batch_size_files, symlinks, skipped_file_count, skipped_folder_count, skipped, skipped_only);
-        }
-        dirs_count.fetch_add(1, std::memory_order_relaxed);
-        return;
-    }
-
-    // Extract the filename
-    fs::path relative_path = item_path.filename();
-    std::string name = relative_path.string();
-    std::string new_name = name;
-
-    // Perform transformations on file names if requested
-    if (transform_files) {
-        static const std::unordered_set<std::string> transformations = {
-            "lower", "upper", "reverse", "title", "snake", "rsnake",
-            "kebab", "rkebab", "rspecial", "rnumeric", "rbra", "roperand",
-            "camel", "rcamel", "sequence", "rsequence", "date", "rdate",
-            "sentence", "swap", "swapr", "pascal", "rpascal"
-        };
-
-        if (transformations.count(case_input)) {
-            if (case_input == "lower") {
-                std::transform(new_name.begin(), new_name.end(), new_name.begin(), ::tolower);
-            } else if (case_input == "upper") {
-                std::transform(new_name.begin(), new_name.end(), new_name.begin(), ::toupper);
-            } else if (case_input == "reverse") {
-                std::transform(new_name.begin(), new_name.end(), new_name.begin(), [](unsigned char c) {
-                    return std::islower(c) ? std::toupper(c) : std::tolower(c);
-                });
-            } else if (case_input == "title") {
-                new_name = capitalizeFirstLetter(new_name);
-            } else if (case_input == "snake") {
-                std::replace(new_name.begin(), new_name.end(), ' ', '_');
-            } else if (case_input == "rsnake") {
-                std::replace(new_name.begin(), new_name.end(), '_', ' ');
-            } else if (case_input == "kebab") {
-                std::replace(new_name.begin(), new_name.end(), ' ', '-');
-            } else if (case_input == "rkebab") {
-                std::replace(new_name.begin(), new_name.end(), '-', ' ');
-            } else if (case_input == "rspecial") {
-                new_name.erase(std::remove_if(new_name.begin(), new_name.end(), [](char c) {
-                    return !std::isalnum(c) && c != '.' && c != '_' && c != '-' && c != '(' && c != ')' && c != '[' && c != ']' && c != '{' && c != '}' && c != '+' && c != '*' && c != '<' && c != '>' && c != ' ';
-                }), new_name.end());
-            } else if (case_input == "rnumeric") {
-                new_name.erase(std::remove_if(new_name.begin(), new_name.end(), [](char c) {
-                    return std::isdigit(c);
-                }), new_name.end());
-            } else if (case_input == "rbra") {
-                new_name.erase(std::remove_if(new_name.begin(), new_name.end(), [](char c) {
-                    return c == '[' || c == ']' || c == '{' || c == '}' || c == '(' || c == ')';
-                }), new_name.end());
-            } else if (case_input == "roperand") {
-                new_name.erase(std::remove_if(new_name.begin(), new_name.end(), [](char c) {
-                    return c == '-' || c == '+' || c == '>' || c == '<' || c == '=' || c == '*';
-                }), new_name.end());
-            } else if (case_input == "camel") {
-                new_name = to_camel_case(new_name, true);
-            } else if (case_input == "rcamel") {
-                new_name = from_camel_case(new_name);
-            } else if (case_input == "sequence") {
-                new_name = append_numbered_prefix(item_path.parent_path(), new_name);
-            } else if (case_input == "rsequence") {
-                new_name = remove_numbered_prefix(new_name);
-            } else if (case_input == "date") {
-                new_name = append_date_seq(new_name);
-            } else if (case_input == "rdate") {
-                new_name = remove_date_seq(new_name);
-            } else if (case_input == "sentence") {
-                new_name = sentenceCase(new_name);
-            } else if (case_input == "swap") {
-                new_name = swap_transform(new_name);
-            } else if (case_input == "swapr") {
-                new_name = swapr_transform(new_name);
-            } else if (case_input == "pascal") {
-                new_name = to_pascal(new_name, true);
-            } else if (case_input == "rpascal") {
-                new_name = from_pascal_case(new_name);
-            }
-        }
-    }
-
-    // Check if the name is unchanged and skip if necessary
-    if (name == new_name && transform_files) {
-        ++skipped_file_count;
-    }
-
-    // Add data to the list if new name differs
-    if (name != new_name) {
-        rename_data.emplace_back(item_path, new_name);
-    }
-
-    if (!rename_data.empty()) {
-        rename_batch(rename_data, verbose_enabled, files_count, dirs_count, skipped_only);
-    }
-
-    if (name == new_name && verbose_enabled && skipped && transform_files) {
-        print_verbose_enabled("\033[0m\033[93mSkipped\033[0m file " + item_path.string() + " (name unchanged)", std::cout);
-    }
-}
-
-
-
-// Function to rename a batch of files/directories using multiple threads for parallel execution
-void rename_batch(const std::vector<std::pair<fs::path, std::string>>& data, bool verbose_enabled, std::atomic<int>& files_count, std::atomic<int>& dirs_count, bool skipped_only) {
-    int num_threads = std::min(static_cast<int>(data.size()), static_cast<int>(max_threads));
-    #pragma omp parallel for schedule(dynamic) num_threads(num_threads)
-    for (std::size_t i = 0; i < data.size(); ++i) {
-        const auto& [item_path, new_name] = data[i];
-        fs::path new_path = item_path.parent_path() / new_name;
-
-        try {
-            fs::rename(item_path, new_path);
-
-            if (verbose_enabled && !skipped_only) {
-                if (fs::is_symlink(item_path) || fs::is_symlink(new_path)) {
-                    print_verbose_enabled("\033[0m\033[92mRenamed\033[0m \033[95msymlink_file\033[0m " + item_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                } else {
-                    print_verbose_enabled("\033[0m\033[92mRenamed\033[0m file " + item_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                }
-            }
-
-            fs::file_status status = fs::status(new_path);
-            if (fs::is_regular_file(status)) {
-                files_count.fetch_add(1, std::memory_order_relaxed);
-            } else if (fs::is_directory(status)) {
-                dirs_count.fetch_add(1, std::memory_order_relaxed);
-            }
-        } catch (const fs::filesystem_error& e) {
-            if (e.code() == std::errc::permission_denied) {
-                if (verbose_enabled) {
-                    print_error("\033[1;91mError\033[0m: " + std::string(e.what()) + "\n", std::cerr);
-                }
-            }
-        }
-    }
-}
-
-
-// Helper template for batch parallel processing.
-template<typename Func>
-void process_in_batches(const std::vector<fs::path>& items,
-                        size_t batch_size,
-                        unsigned int num_threads,
-                        Func func) {
-    const size_t total_items = items.size();
-    for (size_t start = 0; start < total_items; start += batch_size) {
-        const size_t end = std::min(start + batch_size, total_items);
-
-        #pragma omp parallel for num_threads(num_threads) schedule(static)
-        for (size_t i = start; i < end; ++i) {
-            func(items[i]);
-        }
-    }
-}
-
-
-// Function to rename a directory based on specified transformations
-void rename_directory(const fs::path& directory_path, const std::string& case_input, bool rename_parents, bool verbose_enabled, bool transform_dirs, bool transform_files, std::atomic<int>& files_count, std::atomic<int>& dirs_count, int depth, size_t batch_size_files, size_t batch_size_folders, bool symlinks, std::atomic<int>& skipped_file_count, std::atomic<int>& skipped_folder_count, std::atomic<int>& skipped_folder_special_count, bool skipped, bool skipped_only, std::atomic<bool>& isFirstRun, std::atomic<bool>& special, int num_paths) {
-    std::string dirname = directory_path.filename().string();
-    std::string new_dirname = dirname;
-
-    unsigned int num_threads = max_threads;
-
-    if (num_paths > 1) {
-        unsigned int max_threads_per_path = std::max(1u, max_threads / static_cast<unsigned int>(num_paths));
-        num_threads = max_threads_per_path;
-    }
-
-    // Early exit if the directory is a symlink and should not be transformed
-    if (fs::is_symlink(directory_path) && !symlinks) {
-        if (transform_dirs) {
-            skipped_folder_count.fetch_add(1, std::memory_order_relaxed);
-        }
-        if (verbose_enabled && skipped) {
-            print_verbose_enabled("\033[0m\033[93mSkipped\033[0m processing \033[95msymlink_folder\033[0m " + directory_path.string() + " (excluded)", std::cout);
-        }
-        return;
-    }
-
-    // Apply transformations to the directory name if required
-    if (transform_dirs) {
-        static const std::unordered_set<std::string> transformations = {
-            "lower", "upper", "reverse", "title", "snake", "rsnake",
-            "kebab", "rkebab", "rspecial", "rnumeric", "rbra", "roperand",
-            "camel", "rcamel", "sequence", "rsequence", "date", "rdate",
-            "sentence", "swap", "swapr", "pascal", "rpascal"
-        };
-
-        if (transformations.count(case_input)) {
-            if (case_input == "lower") {
-                std::transform(new_dirname.begin(), new_dirname.end(), new_dirname.begin(), ::tolower);
-            } else if (case_input == "upper") {
-                std::transform(new_dirname.begin(), new_dirname.end(), new_dirname.begin(), ::toupper);
-            } else if (case_input == "reverse") {
-                std::transform(new_dirname.begin(), new_dirname.end(), new_dirname.begin(), [](unsigned char c) {
-                    return std::islower(c) ? std::toupper(c) : std::tolower(c);
-                });
-            } else if (case_input == "title") {
-                new_dirname = capitalizeFirstLetter(new_dirname);
-            } else if (case_input == "snake") {
-                std::replace(new_dirname.begin(), new_dirname.end(), ' ', '_');
-            } else if (case_input == "rsnake") {
-                std::replace(new_dirname.begin(), new_dirname.end(), '_', ' ');
-            } else if (case_input == "kebab") {
-                std::replace(new_dirname.begin(), new_dirname.end(), ' ', '-');
-            } else if (case_input == "rkebab") {
-                std::replace(new_dirname.begin(), new_dirname.end(), '-', ' ');
-            } else if (case_input == "rspecial") {
-                new_dirname.erase(std::remove_if(new_dirname.begin(), new_dirname.end(), [](char c) {
-                    return !std::isalnum(c) && c != '.' && c != '_' && c != '-' && c != '(' && c != ')' && c != '[' && c != ']' && c != '{' && c != '}' && c != '+' && c != '*' && c != '<' && c != '>' && c != ' ';
-                }), new_dirname.end());
-            } else if (case_input == "rnumeric") {
-                new_dirname.erase(std::remove_if(new_dirname.begin(), new_dirname.end(), [](char c) {
-                    return std::isdigit(c);
-                }), new_dirname.end());
-            } else if (case_input == "rbra") {
-                new_dirname.erase(std::remove_if(new_dirname.begin(), new_dirname.end(), [](char c) {
-                    return c == '[' || c == ']' || c == '{' || c == '}' || c == '(' || c == ')';
-                }), new_dirname.end());
-            } else if (case_input == "roperand") {
-                new_dirname.erase(std::remove_if(new_dirname.begin(), new_dirname.end(), [](char c) {
-                    return c == '-' || c == '+' || c == '>' || c == '<' || c == '=' || c == '*';
-                }), new_dirname.end());
-            } else if (case_input == "camel") {
-                new_dirname = to_camel_case(new_dirname, false);
-            } else if (case_input == "rcamel") {
-                new_dirname = from_camel_case(new_dirname);
-            } else if (case_input == "sequence") {
-                special = true;
-                rename_folders_with_sequential_numbering(directory_path, "", dirs_count, skipped_folder_special_count, depth, verbose_enabled, skipped, skipped_only, symlinks, batch_size_folders, num_paths);
-            } else if (case_input == "rsequence") {
-                new_dirname = get_renamed_folder_name_without_numbering(dirname);
-            } else if (case_input == "date") {
-                new_dirname = append_date_suffix_to_folder_name(dirname);
-            } else if (case_input == "rdate") {
-                new_dirname = get_renamed_folder_name_without_date(dirname);
-            } else if (case_input == "sentence") {
-                new_dirname = sentenceCase(new_dirname);
-            } else if (case_input == "swap") {
-                new_dirname = swap_transform(new_dirname);
-            } else if (case_input == "swapr") {
-                new_dirname = swapr_transform(new_dirname);
-            } else if (case_input == "pascal") {
-                new_dirname = to_pascal(new_dirname, false);
-            } else if (case_input == "rpascal") {
-                new_dirname = from_pascal_case(new_dirname);
-            }
-        }
-    }
-
-    fs::path new_path = directory_path.parent_path() / new_dirname;
-
-    if (directory_path == new_path && transform_dirs && !special) {
-        skipped_folder_count.fetch_add(1, std::memory_order_relaxed);
-    }
-
-    // Check if renaming is necessary
-    if (directory_path != new_path) {
-        try {
-            fs::rename(directory_path, new_path);
-            if (verbose_enabled && !skipped_only) {
-                if ((std::filesystem::is_symlink(directory_path) || (std::filesystem::is_symlink(new_path) && symlinks)) && !special) {
-                    print_verbose_enabled("\033[0m\033[92mRenamed \033[95msymlink_folder\033[0m " + directory_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                } else {
-                    print_verbose_enabled("\033[0m\033[92mRenamed \033[94mfolder\033[0m " + directory_path.string() + "\e[1;38;5;214m -> \033[0m" + new_path.string(), std::cout);
-                }
-            }
-            dirs_count.fetch_add(1, std::memory_order_relaxed);
-        } catch (const fs::filesystem_error& e) {
-            if (e.code() == std::errc::permission_denied) {
-                if (verbose_enabled) {
-                    print_error("\033[1;91mError\033[0m: Permission denied: " + directory_path.string(), std::cout);
-                }
-            }
-            return;
-        }
-    } else {
-        if (verbose_enabled && (std::filesystem::is_symlink(directory_path) || std::filesystem::is_symlink(new_path)) && !transform_files && skipped && !special) {
-            print_verbose_enabled("\033[0m\033[93mSkipped\033[0m\033[95m symlink_folder\033[0m " + directory_path.string() + " (name unchanged)", std::cout);
-        } else if (verbose_enabled && (std::filesystem::is_symlink(directory_path) || std::filesystem::is_symlink(new_path)) && transform_dirs && transform_files && !special && skipped) {
-            print_verbose_enabled("\033[0m\033[93mSkipped\033[0m\033[95m symlink_folder\033[0m " + directory_path.string() + " (name unchanged)", std::cout);
-        }
-        if (!rename_parents && isFirstRun) {
-            // First-run root path: do not print skipped for the root itself
-        } else {
-            if (verbose_enabled && !transform_files && skipped && !special) {
-                print_verbose_enabled("\033[0m\033[93mSkipped\033[0m\033[94m folder\033[0m " + directory_path.string() + " (name unchanged)", std::cout);
-            } else if (verbose_enabled && transform_dirs && transform_files && !special && skipped) {
-                print_verbose_enabled("\033[0m\033[93mSkipped\033[0m\033[94m folder\033[0m " + directory_path.string() + " (name unchanged)", std::cout);
-            }
-        }
-    }
-
-    if (isFirstRun) {
-        isFirstRun = false;
-    }
-
-    // Process directory contents
-    if (depth != 0) {
-            int child_depth = (depth > 0) ? depth - 1 : depth;
-
-        std::vector<fs::path> dir_batch;
-        std::vector<fs::path> file_batch;
-        dir_batch.reserve(batch_size_folders);
-        file_batch.reserve(batch_size_files);
-
-        for (const auto& entry : fs::directory_iterator(new_path)) {
-            if (entry.is_directory()) {
-                if (rename_parents) {
-                    rename_directory(entry.path(), case_input, false, verbose_enabled,
-                                   transform_dirs, transform_files, files_count, dirs_count,
-                                   child_depth, batch_size_files, batch_size_folders, symlinks,
-                                   skipped_file_count, skipped_folder_count,
-                                   skipped_folder_special_count, skipped, skipped_only,
-                                   isFirstRun, special, num_paths);
-                } else {
-                    dir_batch.emplace_back(entry.path());
-                }
-            } else {
-                file_batch.emplace_back(entry.path());
-            }
-        }
-
-        // Parallel directory processing
-        process_in_batches(dir_batch, batch_size_folders, num_threads,
-            [&](const fs::path& dir) {
-                rename_directory(dir, case_input, false, verbose_enabled,
-                               transform_dirs, transform_files, files_count, dirs_count,
-                               child_depth, batch_size_files, batch_size_folders, symlinks,
-                               skipped_file_count, skipped_folder_count,
-                               skipped_folder_special_count, skipped, skipped_only,
-                               isFirstRun, special, num_paths);
-            });
-
-        // Parallel file processing
-        process_in_batches(file_batch, batch_size_files, num_threads,
-            [&](const fs::path& file) {
-                rename_file(file, case_input, false, verbose_enabled,
-                          transform_dirs, transform_files, files_count, dirs_count,
-                          batch_size_files, symlinks, skipped_file_count,
-                          skipped_folder_count, skipped, skipped_only);
-            });
-    }
-}
-
-
-// Function to rename paths (directories and files) based on specified transformations
-void rename_path(const std::vector<std::string>& paths, const std::string& case_input, bool rename_parents, bool verbose_enabled, bool transform_dirs, bool transform_files, std::atomic<int>& depth, std::atomic<int>& files_count, std::atomic<int>& dirs_count, size_t batch_size_files, size_t batch_size_folders, bool symlinks, std::atomic<int>& skipped_file_count, std::atomic<int>& skipped_folder_count, std::atomic<int>& skipped_folder_special_count, bool skipped, bool skipped_only, std::atomic<bool>& isFirstRun, bool non_interactive, std::atomic<bool>& special) {
-    auto start_time = std::chrono::steady_clock::now();
-    int num_paths = static_cast<int>(paths.size());
-    // shared atomic simultaneously.
-    #pragma omp parallel for schedule(dynamic) num_threads(max_threads) default(none) \
-        shared(paths, case_input, rename_parents, verbose_enabled, transform_dirs, \
-               transform_files, depth, files_count, dirs_count, batch_size_files, \
-               batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, \
-               skipped_folder_special_count, skipped, skipped_only, isFirstRun, \
-               special, num_paths)
-    for (int i = 0; i < num_paths; ++i) {
-        // its own independent path, so the final value (false) is correct once
-        // all paths have started. For single-path use this is straightforward.
-        isFirstRun = true;
-
-        fs::path current_path(paths[i]);
-        if (fs::exists(current_path)) {
-            if (fs::is_directory(current_path)) {
-                if (rename_parents) {
-                    fs::path immediate_parent_path = current_path.parent_path();
-                    rename_directory(immediate_parent_path, case_input, rename_parents, verbose_enabled, transform_dirs, transform_files, files_count, dirs_count, depth, batch_size_files, batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, skipped_folder_special_count, skipped, skipped_only, isFirstRun, special, num_paths);
-                } else {
-                    rename_directory(current_path, case_input, rename_parents, verbose_enabled, transform_dirs, transform_files, files_count, dirs_count, depth, batch_size_files, batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, skipped_folder_special_count, skipped, skipped_only, isFirstRun, special, num_paths);
-                }
-            } else if (fs::is_regular_file(current_path)) {
-                rename_file(current_path, case_input, false, verbose_enabled, transform_dirs, transform_files, files_count, dirs_count, batch_size_files, symlinks, skipped_file_count, skipped_folder_count, skipped, skipped_only);
-            }
-        }
-    }
-
-    auto end_time = std::chrono::steady_clock::now();
-    std::chrono::duration<double> elapsed_seconds = end_time - start_time;
-
-    if (verbose_enabled) {
-        std::cout << "\n";
-    }
-    if (!non_interactive || verbose_enabled) {
-        std::cout << "\n\033[1A\033[K\033[0;1mRenamed: \033[1;92m" << files_count << " file(s) \033[0;1m&& \033[1;94m"
-                  << dirs_count << " folder(s) \033[1m\033[0;1m| Skipped: \033[1;93m" << skipped_file_count << " file(s) \033[0;1m&& \033[1;93m";
-
-        if (special) {
-            std::cout << skipped_folder_special_count << " folder(s) ";
-        } else {
-            std::cout << skipped_folder_count << " folder(s) ";
-        }
-
-        std::cout << "\033[0m\033[0;1m| From: \033[1;95m" << paths.size() << " input path(s)"
-                  << "\n\n\033[0;1mTime Elapsed: " << std::setprecision(1)
-                  << std::fixed << elapsed_seconds.count() << "\033[1m second(s)\n\n";
-    }
 }
 
 
@@ -818,60 +165,7 @@ std::string example_transform(const std::string& mode, std::string word, bool ce
         word = "Test";
     }
 
-    // Display transformation based on the mode
-    if (mode == "lower") {
-        transformed_word = ce_flag ? "Test.txt" : "test";
-    } else if (mode == "upper") {
-        transformed_word = ce_flag ? "Test.TXT" : "TEST";
-    } else if (mode == "reverse") {
-        transformed_word = ce_flag ? "Test.TXT" : "tSET";
-    } else if (mode == "title") {
-        transformed_word = ce_flag ? "Test.Txt" : "Test";
-    } else if (mode == "swap") {
-        transformed_word = ce_flag ? "Test.TXT" : "tEST";
-    } else if (mode == "swapr") {
-        transformed_word = ce_flag ? "Test.Txt" : "tEsT";
-    } else if (mode == "pascal") {
-        transformed_word = ce_flag ? "Test.Txt" : "TeSt";
-    } else if (mode == "camel") {
-        transformed_word = ce_flag ? "Test.txt" : "teSt";
-    } else if (mode == "kebab") {
-        transformed_word = ce_flag ? "Test.txt" : "Te-st";
-    } else if (mode == "snake") {
-        transformed_word = ce_flag ? "Test.txt" : "Te_st";
-    } else if (mode == "rpascal") {
-        transformed_word = ce_flag ? "Test.txt" : "Te St";
-    } else if (mode == "rcamel") {
-        transformed_word = ce_flag ? "Test.txt" : "te st";
-    } else if (mode == "rsnake") {
-        transformed_word = ce_flag ? "Test.txt" : "Te st";
-    } else if (mode == "rkebab") {
-        transformed_word = ce_flag ? "Test.txt" : "Te st";
-    } else if (mode == "date") {
-        transformed_word = ce_flag ? "Test.txt" : "Test_20240215";
-    } else if (mode == "sequence") {
-        transformed_word = ce_flag ? "Test.txt" : "001_Test";
-    } else if (mode == "rsequence") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "rdate") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "rbra") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "rspecial") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "roperand") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "rnumeric") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "bak") {
-        transformed_word = ce_flag ? "Test.txt.bak" : "Test.bak";
-    } else if (mode == "rbak") {
-        transformed_word = ce_flag ? "Test.txt" : "Test";
-    } else if (mode == "noext") {
-        transformed_word = "Test";
-    } else {
-        transformed_word = word;
-    }
+    transformed_word = preview_name(word, mode, ce_flag);
 
     return std::string(mode + "_Case \033[0;1m(e.g., \033[38;5;130m" + word + " => " + transformed_word + "\033[0;1m)\033[0m");
 }
@@ -879,29 +173,34 @@ std::string example_transform(const std::string& mode, std::string word, bool ce
 
 // Main function
 int main(int argc, char *argv[]) {
+    if (!std::setlocale(LC_CTYPE, "C.UTF-8") && !std::setlocale(LC_CTYPE, "C.utf8")) {
+        print_error("A UTF-8 C locale is required for filename conversions.");
+        return 1;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--undo") {
+        if (argc != 3) { print_error("Usage: bulk_rename++ --undo FILE"); return 1; }
+        try {
+            RenameJournal journal;
+            journal.undo(argv[2]);
+            return 0;
+        } catch (const std::exception& e) {
+            print_error(e.what());
+            return 1;
+        }
+    }
+    fs::path journal_path;
     std::vector<std::string> paths;
     std::string case_input;
     bool rename_parents = false;
     bool rename_extensions = false;
     bool verbose_enabled = false;
-    std::atomic<int> skipped_folder_special_count{0};
-    std::atomic<int> skipped_folder_count{0};
-    std::atomic<int> skipped_file_count{0};
-    std::atomic<int> files_count{0};
-    std::atomic<int> dirs_count{0};
-    std::atomic<int> depth{-1};
+    int depth = -1;
     bool case_specified = false;
     bool transform_dirs = true;
     bool transform_files = true;
     bool skipped = false;
     bool skipped_only = false;
     bool symlinks = false;
-    std::atomic<bool> isFirstRun{true};
-    std::atomic<bool> special{false};
-    bool non_interactive = false;
-    constexpr int batch_size_files = 1000;
-    constexpr int batch_size_folders = 100;
-
     const std::unordered_set<std::string> valid_flags = {
         "-fi", "-sym", "-fo", "-d", "-v", "--verbose", "-vs", "-vso", "-ni", "-h", "--help", "-c", "-cp", "-ce"
     };
@@ -928,6 +227,14 @@ int main(int argc, char *argv[]) {
 
     for (int i = 1; i < argc; ++i) {
         std::string arg(argv[i]);
+        if (arg == "--journal") {
+            if (!journal_path.empty() || ++i == argc || !*argv[i]) {
+                print_error("Supply one new journal filename after --journal.");
+                return 1;
+            }
+            journal_path = argv[i];
+            continue;
+        }
         if (valid_flags.count(arg) || arg.substr(0, 2) == "-d") {
             if (arg == "-fi") {
                 transform_dirs = false;
@@ -949,14 +256,14 @@ int main(int argc, char *argv[]) {
                     return 1;
                 }
 
-                if (depth_value.empty() || !std::all_of(depth_value.begin(), depth_value.end(), ::isdigit)) {
+                if (depth_value.empty() || !std::all_of(depth_value.begin(), depth_value.end(), [](unsigned char c) { return std::isdigit(c); })) {
                     print_error("\n\033[1;91mError: Depth value if set must be a non-negative integer.\033[0m\n");
                     return 1;
                 }
 
-                depth = std::atoi(depth_value.c_str());
-                if (depth < -1) {
-                    print_error("\n\033[1;91mError: Depth value if set must be -1 or greater.\033[0m\n");
+                auto parsed = std::from_chars(depth_value.data(), depth_value.data() + depth_value.size(), depth);
+                if (parsed.ec != std::errc{}) {
+                    print_error("\n\033[1;91mError: Depth exceeds the supported integer range.\033[0m\n");
                     return 1;
                 }
             } else if (arg == "-v" || arg == "--verbose") {
@@ -972,7 +279,6 @@ int main(int argc, char *argv[]) {
                 skipped = true;
                 skipped_only = true;
             } else if (arg == "-ni") {
-                non_interactive = true;
                 ni_flag = true;
             } else if (arg == "-h" || arg == "--help") {
                 clearScrollBuffer();
@@ -1036,6 +342,11 @@ int main(int argc, char *argv[]) {
     std::string word;
     std::string result = example_transform(case_input, word, ce_flag);
 
+    if (paths.empty() || (ce_flag && (fi_flag || fo_flag))) {
+        print_error("Supply directory paths and use -fi/-fo only with -c or -cp.");
+        return 1;
+    }
+
     if (fi_flag && fo_flag) {
         print_error("\n\033[1;91mError: Cannot mix -fi and -fo options.\033[0m\n");
         return 1;
@@ -1072,7 +383,8 @@ int main(int argc, char *argv[]) {
     }
 
     for (const auto& path : paths) {
-        if (!fs::exists(path)) {
+        std::error_code ec;
+        if (!fs::is_directory(path, ec)) {
             print_error("\n\033[1;91mError: Path does not exist or not a directory - " + path + "\033[0m\n");
             return 1;
         }
@@ -1081,7 +393,7 @@ int main(int argc, char *argv[]) {
     for (const std::string& path : paths) {
         if (path.back() != '/') {
             print_error("\n\033[1;91mError: Path(s) must end with '/' - \033[0;1me.g. \033[1;91m" + path + " \033[0;1m-> \033[1;94m" + path + "/\033[0m\n\033[0m\n");
-            return 0;
+            return 1;
         }
     }
 
@@ -1149,25 +461,18 @@ int main(int argc, char *argv[]) {
         }
     }
 
-    if (!ni_flag) disableInput();
+    // Keep the caller's terminal attributes intact throughout the batch.
 
-    if (rename_parents) {
-        rename_path(paths, case_input, true, verbose_enabled, transform_dirs, transform_files, depth, files_count, dirs_count, batch_size_files, batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, skipped_folder_special_count, skipped, skipped_only, isFirstRun, non_interactive, special);
-    } else if (rename_extensions) {
-        rename_extension_path(paths, case_input, verbose_enabled, depth, files_count, batch_size_files, symlinks, skipped_file_count, skipped, skipped_only, non_interactive);
-    } else if (!transform_dirs) {
-        rename_path(paths, case_input, rename_parents, verbose_enabled, transform_dirs, transform_files, depth, files_count, dirs_count, batch_size_files, batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, skipped_folder_special_count, skipped, skipped_only, isFirstRun, non_interactive, special);
-    } else {
-        rename_path(paths, case_input, rename_parents, verbose_enabled, transform_dirs, transform_files, depth, files_count, dirs_count, batch_size_files, batch_size_folders, symlinks, skipped_file_count, skipped_folder_count, skipped_folder_special_count, skipped, skipped_only, isFirstRun, non_interactive, special);
-    }
+    const Options options{case_input, rename_parents, rename_extensions, transform_files,
+                          transform_dirs, symlinks, verbose_enabled, skipped, skipped_only, depth, journal_path};
+    const int status = run_rename(paths, options, ni_flag);
 
     if (!ni_flag) {
         flushStdin();
-        restoreInput();
         std::cout << "\033[1mPress enter to exit...\033[0m";
         std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
         clearScrollBuffer();
     }
 
-    return 0;
+    return status;
 }
