@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "test_support.hpp"
 #include <algorithm>
+#include <ctime>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -157,6 +158,13 @@ void occupied_cycle(Fixture& f) {
 
 void invalid_cli(Fixture& f) {
     f.invoke({"-ce", "lower", "-fi"}, 1);
+    f.invoke({"-ce", "snake"}, 1);
+    f.invoke({"-cp", "sequence"}, 1);
+    f.invoke({"-c", "lower", "-cp", "upper"}, 1);
+    f.invoke({"-fi", "-fo", "-c", "lower"}, 1);
+    f.invoke({"-v", "-vs", "-c", "lower"}, 1);
+    f.invoke({"-vs", "-vso", "-c", "lower"}, 1);
+    f.invoke({"-d"}, 1);
     f.invoke({"-d999999999999", "-c", "upper"}, 1);
     write(f.root / "123");
     f.invoke({"-c", "rnumeric"}, 1);
@@ -427,6 +435,184 @@ void journal_roundtrips(Fixture& f) {
     check("-c", "upper", string("a\n") + char(0xff) + "b");
 }
 
+std::string today_suffix() {
+    auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    std::tm local{};
+    CHECK(localtime_r(&now, &local) != nullptr);
+    std::ostringstream out;
+    out << std::put_time(&local, "%Y%m%d");
+    return out.str();
+}
+
+struct ModeCase {
+    std::string mode;
+    std::string file_before;
+    std::string file_after;
+    std::string dir_before;
+    std::string dir_after;
+};
+
+void transformation_option_matrix(Fixture& f) {
+    const std::string date = today_suffix();
+    const std::vector<ModeCase> regular{
+        {"lower", "MiX.TXT", "mix.txt", "MiX Folder", "mix folder"},
+        {"upper", "MiX.txt", "MIX.TXT", "MiX Folder", "MIX FOLDER"},
+        {"reverse", "MiX.txt", "mIx.TXT", "MiX", "mIx"},
+        {"title", "mIX.txt", "Mix.txt", "mIX", "Mix"},
+        {"date", "Archive.tar.gz", "Archive.tar_" + date + ".gz",
+                  "Archive", "Archive_" + date},
+        {"swap", "abcd", "AbCd", "Folder", "FoLdEr"},
+        {"swapr", "abcd", "aBcD", "Folder", "fOlDeR"},
+        {"rdate", "Foo_20200101.txt", "Foo.txt", "Foo_20200101", "Foo"},
+        {"pascal", "foo bar.txt", "FooBar.txt", "foo bar", "FooBar"},
+        {"rpascal", "FooBar.txt", "foo bar.txt", "FooBar", "foo bar"},
+        {"camel", "Foo bar.txt", "fooBar.txt", "Foo bar", "fooBar"},
+        {"sentence", "fOO bAR.txt", "Foo Bar.Txt", "fOO bAR", "Foo Bar"},
+        {"rcamel", "FooBar.txt", "foo bar.txt", "FooBar", "foo bar"},
+        {"kebab", "Foo bar.txt", "Foo-bar.txt", "Foo bar", "Foo-bar"},
+        {"rkebab", "Foo-bar.txt", "Foo bar.txt", "Foo-bar", "Foo bar"},
+        {"rsnake", "Foo_bar.txt", "Foo bar.txt", "Foo_bar", "Foo bar"},
+        {"snake", "Foo bar.txt", "Foo_bar.txt", "Foo bar", "Foo_bar"},
+        {"rnumeric", "F1oo2.txt", "Foo.txt", "F1oo2", "Foo"},
+        {"rspecial", "F!oo.txt", "Foo.txt", "F!oo", "Foo"},
+        {"rbra", "[(Foo)].txt", "Foo.txt", "[(Foo)]", "Foo"},
+        {"roperand", "F+oo.txt", "Foo.txt", "F+oo", "Foo"},
+        {"sequence", "File", "001_File", "Folder", "001_Folder"},
+        {"rsequence", "001_File.txt", "File.txt", "001_Folder", "Folder"},
+    };
+    const std::vector<ModeCase> extensions{
+        {"lower", "MiX.TxT", "MiX.txt", "Folder", "Folder"},
+        {"upper", "MiX.TxT", "MiX.TXT", "Folder", "Folder"},
+        {"reverse", "MiX.TxT", "MiX.tXt", "Folder", "Folder"},
+        {"title", "MiX.tXT", "MiX.Txt", "Folder", "Folder"},
+        {"swap", "MiX.TXT", "MiX.TxT", "Folder", "Folder"},
+        {"swapr", "MiX.txt", "MiX.tXt", "Folder", "Folder"},
+        {"bak", "MiX.txt", "MiX.txt.bak", "Folder", "Folder"},
+        {"rbak", "MiX.txt.bak", "MiX.txt", "Folder", "Folder"},
+        {"noext", "MiX.tar.gz", "MiX.tar", "Folder", "Folder"},
+    };
+    const std::vector<std::string> reports{"", "-v", "-vs", "-vso"};
+    const std::vector<std::vector<std::string>> depths{
+        {}, {"-d0"}, {"-d1"}, {"-d", "2"}
+    };
+    size_t case_number = 0;
+
+    auto run_case = [&](const ModeCase& mode, bool extension, const std::string& operation,
+                        const std::string& selector, const std::string& report,
+                        const std::vector<std::string>& depth_flags, bool use_symlinks) {
+        const auto case_dir = f.root / ("matrix-" + std::to_string(case_number++));
+        fs::create_directory(case_dir);
+        const auto root = case_dir / mode.dir_before;
+        fs::create_directory(root);
+        const auto external_file = case_dir / "external-file";
+        const auto external_dir = case_dir / "external-directory";
+        write(external_file, "external file payload");
+        fs::create_directory(external_dir);
+
+        const fs::path file_link_text = "../external-file";
+        const fs::path dir_link_text = "../external-directory";
+        const auto file_entry = root / mode.file_before;
+        const auto directory_entry = root / mode.dir_before;
+        if (use_symlinks) {
+            fs::create_symlink(file_link_text, file_entry);
+            fs::create_directory_symlink(dir_link_text, directory_entry);
+        } else {
+            write(file_entry, "file payload");
+            fs::create_directory(directory_entry);
+        }
+        write((use_symlinks ? external_dir : directory_entry) / mode.file_before,
+              "nested payload");
+
+        const auto file_inode = use_symlinks ? entry_inode(file_entry) : inode(file_entry);
+        const auto dir_inode = use_symlinks ? entry_inode(directory_entry) : inode(directory_entry);
+        Args args{f.binary.string(), "-ni"};
+        if (!report.empty()) args.push_back(report);
+        if (use_symlinks) args.push_back("-sym");
+        args.insert(args.end(), depth_flags.begin(), depth_flags.end());
+        if (!selector.empty()) args.push_back(selector);
+        args.push_back(extension ? "-ce" : operation);
+        args.push_back(mode.mode);
+        args.push_back(root.string() + "/");
+        const auto log = case_dir / "cli.log";
+        run(args, 0, log);
+
+        const bool scans_root = depth_flags != std::vector<std::string>{"-d0"};
+        const bool scans_nested = depth_flags.empty() || depth_flags == std::vector<std::string>{"-d", "2"};
+        const bool folders_enabled = !extension && selector != "-fi";
+        const bool folders_selected = scans_root && folders_enabled;
+        const bool files_selected = scans_root && (extension || selector != "-fo");
+        const bool root_selected = operation == "-cp" && folders_enabled;
+        const auto actual_root = root_selected ? case_dir / mode.dir_after : root;
+        CHECK(fs::is_directory(actual_root));
+        CHECK(!fs::exists(root) || actual_root == root);
+
+        const auto actual_file_name = files_selected ? std::string(mode.file_after)
+                                                     : std::string(mode.file_before);
+        const auto actual_file = actual_root / actual_file_name;
+        if (!(fs::exists(actual_file) || fs::is_symlink(actual_file)))
+            throw std::runtime_error("missing transformed file in " + operation + "/" + mode.mode +
+                                     "/" + selector + "/" + report +
+                                     (use_symlinks ? "/sym" : "/plain") + ": " + actual_file.string());
+        if (use_symlinks && files_selected) {
+            CHECK(fs::is_symlink(actual_file));
+            CHECK(fs::read_symlink(actual_file) == file_link_text);
+            CHECK(entry_inode(actual_file) == file_inode);
+            CHECK(read(external_file) == "external file payload");
+        } else if (use_symlinks) {
+            CHECK(fs::is_symlink(actual_file));
+            CHECK(fs::read_symlink(actual_file) == file_link_text);
+            CHECK(entry_inode(actual_file) == file_inode);
+        } else {
+            CHECK(inode(actual_file) == file_inode);
+            CHECK(read(actual_file) == "file payload");
+        }
+
+        const auto actual_dir_name = folders_selected ? std::string(mode.dir_after)
+                                                      : std::string(mode.dir_before);
+        const auto actual_dir = actual_root / actual_dir_name;
+        CHECK(fs::is_directory(actual_dir));
+        if (use_symlinks && folders_selected) {
+            CHECK(fs::is_symlink(actual_dir));
+            CHECK(fs::read_symlink(actual_dir) == dir_link_text);
+            CHECK(entry_inode(actual_dir) == dir_inode);
+        } else if (use_symlinks) {
+            CHECK(fs::is_symlink(actual_dir));
+            CHECK(fs::read_symlink(actual_dir) == dir_link_text);
+            CHECK(entry_inode(actual_dir) == dir_inode);
+        } else {
+            CHECK(inode(actual_dir) == dir_inode);
+        }
+
+        const bool nested_selected = scans_nested && (extension || selector != "-fo");
+        const auto nested_name = nested_selected ? std::string(mode.file_after)
+                                                 : std::string(mode.file_before);
+        const auto nested_path = (use_symlinks ? external_dir : actual_dir) / nested_name;
+        CHECK(read(nested_path) == "nested payload");
+    };
+
+    for (const auto& mode : regular) {
+        for (const auto& operation : {std::string("-c"), std::string("-cp")}) {
+            if (operation == "-cp" && mode.mode == "sequence") continue;
+            for (const auto& selector : {std::string{}, std::string("-fi"), std::string("-fo")}) {
+                for (const auto& report : reports) {
+                    for (const auto& depth_flags : depths) {
+                        run_case(mode, false, operation, selector, report, depth_flags, false);
+                        run_case(mode, false, operation, selector, report, depth_flags, true);
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& mode : extensions) {
+        for (const auto& report : reports) {
+            for (const auto& depth_flags : depths) {
+                run_case(mode, true, "-ce", {}, report, depth_flags, false);
+                run_case(mode, true, "-ce", {}, report, depth_flags, true);
+            }
+        }
+    }
+}
+
 void undo_partial_and_nested(Fixture& f) {
     auto log = f.temp.path / "undo";
     fs::create_directory(f.root / "Child");
@@ -518,6 +704,7 @@ int main(int argc, char** argv) {
     struct Case { const char* name; void (*run)(Fixture&); };
     const Case cases[] = {
         {"journal all modes", journal_roundtrips}, {"nested partial undo", undo_partial_and_nested},
+        {"transformations across valid option combinations", transformation_option_matrix},
         {"case edge cases", case_edge_cases}, {"sequence round-trip", sequence_roundtrip}, {"sequence ties", sequence_ties},
         {"file collisions", collisions}, {"dangling destination", dangling_destination},
         {"overlapping roots", overlapping_roots}, {"link cycle", link_cycle},

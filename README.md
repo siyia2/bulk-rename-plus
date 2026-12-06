@@ -120,6 +120,6 @@ More info here: https://wiki.winehq.org/Case_Insensitive_Filenames.
 
 ### Tests
 
-Run `make test` to build the renamer and run all 26 CLI regression tests with the C++17 runner. Coverage includes mode behavior, destination conflicts, symlinks (including dangling links), undo journals, traversal depth, Unicode filenames and interruption behavior. Set `OMP_NUM_THREADS` to exercise a specific worker limit.
+Run `make test` to build the renamer and run all 27 CLI regression tests with the C++17 runner. The transformation matrix checks the expected file and folder names for every accepted mode in each compatible operation scope, with all verbose settings, symlink handling both disabled and enabled, and depths 0, 1, 2 and unlimited. Other tests cover destination conflicts, dangling links, undo journals, traversal depths, Unicode filenames and interruption behavior. Set `OMP_NUM_THREADS` to exercise a specific worker limit.
 
 To compare two builds, run `make benchmark-runner`, then `./obj/tests/benchmark_threads /path/to/old/bulk_rename++ ./bulk_rename++`. The benchmark creates temporary flat, wide, deep, four-directory and uneven trees, runs a warm-up and five timed repetitions per worker limit, and reports median elapsed milliseconds. Set `TMPDIR` to select the filesystem.
