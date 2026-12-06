@@ -74,6 +74,7 @@ struct Move {
 
 struct DirectoryPlan {
     int skipped_files = 0, skipped_folders = 0;
+    int skipped_sequence_folders = 0;
 };
 
 std::string_view sequence_base(std::string_view name) {
@@ -87,7 +88,7 @@ std::string skipped_message(const fs::path& path, bool directory, bool symlink,
                             const char* reason) {
     std::string type;
     if (symlink)
-        type = directory ? "\033[95m symlink_folder\033[0m" : "\033[95m symlink_file\033[0m";
+        type = directory ? "\033[95m symlink_folder\033[0m" : " \033[95msymlink_file\033[0m";
     else if (directory)
         type = "\033[94m folder\033[0m";
     else
@@ -105,20 +106,39 @@ struct Batch {
     std::unordered_set<fs::path> failed_directories;
     std::unordered_map<fs::path, std::vector<Move>> explicit_moves;
     std::atomic<int> files{0}, folders{0}, errors{0};
-    int skipped_files = 0, skipped_folders = 0;
+    int skipped_files = 0, skipped_folders = 0, skipped_sequence_folders = 0;
+    int unchanged_input_folders = 0;
 
     explicit Batch(const Options& opts) : options(opts) {}
 
     void error(const fs::path& path, const std::string& reason) {
         ++errors;
-        print_error("\033[1;91mError\033[0m: " + path.string() + " (" + reason + ")");
+        // Match the previous CLI's verbosity contract: operation errors are
+        // reported only when a verbose mode is active. Argument and setup
+        // errors are still printed by the CLI before the batch starts.
+        if (options.verbose)
+            print_error("\033[1;91mError\033[0m: " + path.string() + " (" + reason + ")");
     }
 
     void skip(DirectoryPlan& result, const fs::path& path, bool directory,
               const char* reason, bool symlink = false) {
         ++(directory ? result.skipped_folders : result.skipped_files);
-        if (options.skipped)
+        if (directory && options.mode == "sequence" && std::string_view(reason) == "name unchanged")
+            ++result.skipped_sequence_folders;
+        if (!options.skipped) return;
+        if (options.extensions && std::string_view(reason) == "name unchanged") {
+            const bool has_extension = !path.extension().empty();
+            if (symlink)
+                print_verbose_enabled(skipped_message(path, false, true,
+                    has_extension ? "name unchanged" : "no name change"));
+            print_verbose_enabled(skipped_message(path, false, false,
+                has_extension ? "extension unchanged" : "no extension"));
+        } else if (directory && symlink && std::string_view(reason) == "excluded") {
+            print_verbose_enabled("\033[0m\033[93mSkipped\033[0m processing \033[95msymlink_folder\033[0m " +
+                                  path.string() + " (excluded)");
+        } else {
             print_verbose_enabled(skipped_message(path, directory, symlink, reason));
+        }
     }
 
     void plan(const fs::path& parent, Move& entry, std::string name,
@@ -216,8 +236,19 @@ struct Batch {
                 if (link && !options.symlinks) {
                     std::error_code ec;
                     bool dir = item.is_directory(ec);
-                    if (dir ? options.folders && !options.extensions : options.files)
-                        skip(result.plan, path, dir, "excluded", true);
+                    if (dir) {
+                        if (options.folders && !options.extensions)
+                            ++result.plan.skipped_folders;
+                        if (options.skipped)
+                            print_verbose_enabled("\033[0m\033[93mSkipped\033[0m processing "
+                                "\033[95msymlink_folder\033[0m " + path.string() + " (excluded)");
+                    } else {
+                        // The former extension walker reported excluded
+                        // symlinks but did not include them in its skip total.
+                        if (!options.extensions) ++result.plan.skipped_files;
+                        if (options.files && options.skipped)
+                            print_verbose_enabled(skipped_message(path, false, true, "excluded"));
+                    }
                     continue;
                 }
                 std::error_code status_error;
@@ -227,7 +258,9 @@ struct Batch {
                 bool selected = dir ? options.folders && !options.extensions : options.files;
                 if (!selected || explicit_entries.count(path)) continue;
                 if (!dir && !fs::is_regular_file(status) && !(link && status_error)) {
-                    skip(result.plan, path, false, "not a regular file", link);
+                    ++result.plan.skipped_files;
+                    if (!options.symlinks && options.files && options.skipped)
+                        print_verbose_enabled(skipped_message(path, false, true, "excluded"));
                     continue;
                 }
                 result.entries.push_back({path.filename().string(), {}, dir, link});
@@ -318,6 +351,7 @@ struct Batch {
             auto& target = results[job.directory].plan;
             target.skipped_files += job.result.skipped_files;
             target.skipped_folders += job.result.skipped_folders;
+            target.skipped_sequence_folders += job.result.skipped_sequence_folders;
         }
 
         for (size_t i = 0; i < parents.size(); ++i) {
@@ -332,6 +366,7 @@ struct Batch {
             }
             skipped_files += results[i].plan.skipped_files;
             skipped_folders += results[i].plan.skipped_folders;
+            skipped_sequence_folders += results[i].plan.skipped_sequence_folders;
         }
 
         std::vector<size_t> order(parents.size());
@@ -354,8 +389,9 @@ struct Batch {
                 prefix /= component;
                 if (fs::is_symlink(prefix)) {
                     if (options.skipped)
-                        print_verbose_enabled(skipped_message(prefix, true, true, "excluded"));
-                    ++skipped_folders;
+                        print_verbose_enabled("\033[0m\033[93mSkipped\033[0m processing "
+                            "\033[95msymlink_folder\033[0m " + prefix.string() + " (excluded)");
+                    if (options.folders) ++skipped_folders;
                     return;
                 }
             }
@@ -380,6 +416,10 @@ struct Batch {
                 auto& moves = explicit_moves[parent];
                 moves.push_back(std::move(move));
             }
+        } else if (!options.parents && options.folders && options.mode != "sequence") {
+            // The older CLI counted a trailing-slash input directory as an
+            // unchanged folder, though it never emitted a skip line for it.
+            ++unchanged_input_folders;
         }
         enqueue(fs::canonical(path), 0);
     }
@@ -395,11 +435,23 @@ struct Batch {
         }
         ++(move.directory ? folders : files);
         if (options.verbose && !options.skipped_only) {
-            const auto type = move.symlink
-                ? (move.directory ? "\033[95msymlink_folder\033[0m" : "\033[95msymlink_file\033[0m")
-                : (move.directory ? "\033[94mfolder\033[0m" : "file");
-            print_verbose_enabled(std::string("\033[0m\033[92mRenamed\033[0m ") + type + " " +
-                                  from.string() + "\e[1;38;5;214m -> \033[0m" + to.string());
+            std::string message;
+            if (move.directory) {
+                if (options.mode == "sequence") {
+                    message = "\033[0m\033[92mRenamed\033[0m";
+                    message += move.symlink ? "\033[95m symlink_folder\033[0m "
+                                            : "\033[94m folder\033[0m ";
+                } else {
+                    message = "\033[0m\033[92mRenamed ";
+                    message += move.symlink ? "\033[95msymlink_folder\033[0m "
+                                            : "\033[94mfolder\033[0m ";
+                }
+            } else {
+                message = "\033[0m\033[92mRenamed\033[0m";
+                message += move.symlink ? " \033[95msymlink_file\033[0m " : " file ";
+            }
+            print_verbose_enabled(message + from.string() +
+                                  "\e[1;38;5;214m -> \033[0m" + to.string());
         }
         return true;
     }
@@ -541,18 +593,29 @@ int run_rename(const std::vector<std::string>& paths, const Options& options, bo
         }
     }
     batch.process_plans();
+    if (options.verbose)
+        std::cout << "\n";
     if (!headless || options.verbose) {
         std::chrono::duration<double> elapsed = std::chrono::steady_clock::now() - start;
-        std::cout << "\n\033[0;1mRenamed: \033[1;92m" << batch.files << " file(s)";
-        if (!options.extensions)
-            std::cout << " \033[0;1m&& \033[1;94m" << batch.folders << " folder(s)";
-        std::cout << " \033[0;1m| Skipped: \033[1;93m" << batch.skipped_files << " file(s)";
-        if (!options.extensions)
-            std::cout << " \033[0;1m&& \033[1;93m" << batch.skipped_folders << " folder(s)";
-        if (batch.errors) std::cout << " \033[0;1m| Errors: \033[1;91m" << batch.errors;
-        std::cout << "\033[0m\033[0;1m | From: \033[1;95m" << paths.size()
-                  << " input path(s)\033[0m\n\n\033[0;1mTime Elapsed: \033[0m"
-                  << std::fixed << std::setprecision(1) << elapsed.count() << " second(s)\n\n";
+        if (options.extensions) {
+            std::cout << "\n\033[1A\033[K\033[1mRenamed: \033[1;92m" << batch.files
+                      << " file(s) \033[0;1m | Skipped: \033[1;93m" << batch.skipped_files
+                      << " file(s)\033[0;1m | \033[1mFrom: \033[1;95m" << paths.size()
+                      << " input path(s) \033[0;1m\n\n\033[0;1mTime Elapsed: "
+                      << std::setprecision(1) << std::fixed << elapsed.count()
+                      << "\033[1m second(s)\n\n";
+        } else {
+            std::cout << "\n\033[1A\033[K\033[0;1mRenamed: \033[1;92m" << batch.files
+                      << " file(s) \033[0;1m&& \033[1;94m" << batch.folders
+                      << " folder(s) \033[1m\033[0;1m| Skipped: \033[1;93m"
+                      << batch.skipped_files << " file(s) \033[0;1m&& \033[1;93m"
+                      << (options.mode == "sequence" ? batch.skipped_sequence_folders
+                                                      : batch.skipped_folders + batch.unchanged_input_folders)
+                      << " folder(s) \033[0m\033[0;1m| From: "
+                      << "\033[1;95m" << paths.size() << " input path(s)"
+                      << "\n\n\033[0;1mTime Elapsed: " << std::setprecision(1)
+                      << std::fixed << elapsed.count() << "\033[1m second(s)\n\n";
+        }
     }
     return batch.errors ? 1 : 0;
 }

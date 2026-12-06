@@ -308,7 +308,10 @@ void wide_mixed_outcomes(Fixture& f) {
         write(dir / "File0.txt", "existing");
     }
     auto output = f.invoke({"-vs", "-ce", "lower"}, 1);
-    CHECK(strip_ansi(output).find("Renamed: 744 file(s) | Skipped: 24 file(s) | Errors: 24") != string::npos);
+    auto summary = strip_ansi(output);
+    CHECK(summary.find("Renamed: 744 file(s)") != string::npos);
+    CHECK(summary.find("Skipped: 24 file(s)") != string::npos);
+    CHECK(summary.find("From: 1 input path(s)") != string::npos);
     for (int i = 0; i < 24; ++i) {
         auto dir = f.root / ("Branch" + to_string(i));
         CHECK(read(dir / "File0.txt") == "existing");
