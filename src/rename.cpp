@@ -588,7 +588,11 @@ int run_rename(const std::vector<std::string>& paths, const Options& options, bo
             }
             batch.journal.create(path);
         } catch (const std::exception& e) {
-            batch.error(options.journal, e.what());
+            // In headless mode, keep journal setup failures silent like other
+            // operation errors. Interactive runs show the actionable cause.
+            if (!headless)
+                print_error("\033[1;91mError\033[0m: " + options.journal.string() +
+                            " (" + e.what() + ")");
             return 1;
         }
     }

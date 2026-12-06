@@ -86,6 +86,24 @@ void sequence_ties(Fixture& f) {
     CHECK(read(f.root / "002_x") == "x");
 }
 
+void headless_verbose_sequence(Fixture& f) {
+    for (auto n : {"001_TeSt", "002_TeSt_1", "003_TeSt_2", "004_TeSt_3"})
+        fs::create_directory(f.root / n);
+    for (auto n : {"002_output.gif", "001_my_recording.cast"})
+        write(f.root / "004_TeSt_3" / n);
+    for (auto n : {"007_test.TXT", "003_bio.pdf", "006_lyk.pdf", "002_PKGBUILD_s",
+                   "005_cv.pdf", "001_PKGBUILD", "008_ΠΥΡΓΙΩΤΟΥ ΕΥΑΓΓΕΛΙΑ 4.pdf", "004_cv.html"})
+        write(f.root / n);
+
+    const auto output = strip_ansi(f.invoke({"-vs", "-c", "sequence"}));
+    CHECK(output.find("Skipped folder " + (f.root / "001_TeSt").string() +
+                      " (name unchanged)") != string::npos);
+    CHECK(output.find("Skipped file " + (f.root / "004_TeSt_3/001_my_recording.cast").string() +
+                      " (name unchanged)") != string::npos);
+    CHECK(output.find("Renamed: 0 file(s) && 0 folder(s) | Skipped: 10 file(s) && 4 folder(s)")
+          != string::npos);
+}
+
 void collisions(Fixture& f) {
     for (auto n : {"FILE", "File", "a", "A", "Free"}) write(f.root / n, n);
     f.invoke({"-c", "lower"}, 1);
@@ -708,7 +726,8 @@ int main(int argc, char** argv) {
     const Case cases[] = {
         {"journal all modes", journal_roundtrips}, {"nested partial undo", undo_partial_and_nested},
         {"transformations across valid option combinations", transformation_option_matrix},
-        {"case edge cases", case_edge_cases}, {"sequence round-trip", sequence_roundtrip}, {"sequence ties", sequence_ties},
+        {"case edge cases", case_edge_cases}, {"sequence round-trip", sequence_roundtrip},
+        {"sequence ties", sequence_ties}, {"headless verbose sequence", headless_verbose_sequence},
         {"file collisions", collisions}, {"dangling destination", dangling_destination},
         {"overlapping roots", overlapping_roots}, {"link cycle", link_cycle},
         {"extension depth", extension_depth}, {"date round-trip", date_roundtrip},
