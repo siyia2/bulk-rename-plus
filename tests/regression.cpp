@@ -46,6 +46,12 @@ ino_t inode(const fs::path& path) {
     return s.st_ino;
 }
 
+ino_t entry_inode(const fs::path& path) {
+    struct stat s{};
+    if (lstat(path.c_str(), &s) < 0) system_failure("lstat");
+    return s.st_ino;
+}
+
 string padded(int n) {
     std::ostringstream s;
     s << std::setfill('0') << std::setw(4) << n;
@@ -236,6 +242,20 @@ void symlink_scope(Fixture& f) {
     f.invoke({"-d1", "-sym", "-fo", "-c", "upper"});
     CHECK(fs::read_symlink(f.root / "DIRALIAS") == outside);
     CHECK(fs::is_directory(nested));
+}
+
+void dangling_symlink_rename(Fixture& f) {
+    fs::create_symlink("missing-target", f.root / "Dangling.Link");
+    fs::create_symlink("Loop", f.root / "Loop");
+    auto dangling_inode = entry_inode(f.root / "Dangling.Link");
+    auto loop_inode = entry_inode(f.root / "Loop");
+    f.invoke({"-sym", "-c", "lower"});
+    CHECK(fs::is_symlink(f.root / "dangling.link"));
+    CHECK(fs::read_symlink(f.root / "dangling.link") == "missing-target");
+    CHECK(entry_inode(f.root / "dangling.link") == dangling_inode);
+    CHECK(fs::is_symlink(f.root / "loop"));
+    CHECK(fs::read_symlink(f.root / "loop") == "Loop");
+    CHECK(entry_inode(f.root / "loop") == loop_inode);
 }
 
 void shortest_depth(Fixture& f) {
@@ -504,7 +524,8 @@ int main(int argc, char** argv) {
         {"extension depth", extension_depth}, {"date round-trip", date_roundtrip},
         {"occupied cycle", occupied_cycle}, {"invalid CLI", invalid_cli},
         {"depth and scope matrix", depth_matrix}, {"extension modes", extension_modes},
-        {"symlink scope", symlink_scope}, {"shortest alias depth", shortest_depth},
+        {"symlink scope", symlink_scope}, {"dangling symlink rename", dangling_symlink_rename},
+        {"shortest alias depth", shortest_depth},
         {"special entries", special_entries}, {"parallel mixed outcomes", wide_mixed_outcomes},
         {"directory collisions", directory_collisions}, {"explicit root collisions", explicit_root_collisions},
         {"spelled symlink roots", spelled_symlink_roots}, {"Unicode and camel names", unicode_and_camel},

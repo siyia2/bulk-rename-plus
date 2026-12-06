@@ -176,13 +176,18 @@ struct Batch {
                         skip(result, path, dir, "symlink excluded");
                     continue;
                 }
-                auto status = link ? item.status() : link_status;
+                std::error_code status_error;
+                auto status = link ? item.status(status_error) : link_status;
+                // A dangling or self-referential symlink is still a renameable
+                // directory entry. If following it fails, treat the link itself
+                // as a file; never follow it for traversal.
+                if (link && status_error) status = link_status;
                 bool dir = fs::is_directory(status);
                 bool selected = dir ? options.folders && !options.extensions : options.files;
                 if (dir && depth + 1 != options.depth)
                     result.children.push_back(link ? fs::canonical(path) : path);
                 if (!selected || explicit_entries.count(path)) continue;
-                if (!dir && !fs::is_regular_file(status)) {
+                if (!dir && !fs::is_regular_file(status) && !(link && status_error)) {
                     skip(result, path, false, "not a regular file");
                     continue;
                 }
@@ -320,28 +325,51 @@ struct Batch {
         }
         const size_t end = moves.size();
         std::vector<size_t> next(end, end), ready;
-        std::vector<char> handled(end);
+        std::vector<char> invalid(end), blocked(end), handled(end);
         for (size_t i = 0; i < end; ++i) {
             const auto& move = moves[i];
             if (target_counts.at(basename(move.to)) > 1) {
                 error(move.from, "multiple entries target " + move.to.string());
-                handled[i] = true;
-                continue;
+                invalid[i] = true;
             }
+        }
+        // Build only unambiguous dependency edges. A move whose target is
+        // duplicated cannot vacate its source, so every move depending on that
+        // vacancy must remain blocked as well.
+        for (size_t i = 0; i < end; ++i) {
+            if (invalid[i]) continue;
+            const auto& move = moves[i];
             auto occupant = sources.find(basename(move.to));
             if (occupant == sources.end()) ready.push_back(i);
+            else if (invalid[occupant->second]) blocked[i] = true;
             else next[occupant->second] = i;
+        }
+        // Propagate blocked vacancies through chains before executing any move.
+        std::queue<size_t> blocked_queue;
+        for (size_t i = 0; i < end; ++i)
+            if (blocked[i]) blocked_queue.push(i);
+        while (!blocked_queue.empty()) {
+            size_t i = blocked_queue.front();
+            blocked_queue.pop();
+            size_t dependent = next[i];
+            if (dependent != end && !blocked[dependent]) {
+                blocked[dependent] = true;
+                blocked_queue.push(dependent);
+            }
         }
         // Each unambiguous destination has at most one waiting source.
         // Drain chains in vacancy order. Other directories run concurrently.
         for (auto first : ready) {
             for (auto i = first; i != end; i = next[i]) {
+                if (invalid[i] || blocked[i]) break;
                 handled[i] = true;
                 if (!execute(moves[i])) break;
             }
         }
-        for (size_t i = 0; i < end; ++i)
-            if (!handled[i]) error(moves[i].from, "destination remains occupied: " + moves[i].to.string());
+        for (size_t i = 0; i < end; ++i) {
+            if (!handled[i] && !invalid[i])
+                error(moves[i].from, "destination remains occupied: " + moves[i].to.string());
+        }
     }
 
     void apply_levels() {

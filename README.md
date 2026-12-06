@@ -3,9 +3,9 @@ Tiny and Powerful C++ cmd tool to rename recursively paths on Linux, useful for 
 
 The renamer scans sibling directories concurrently, one traversal depth at a time. Each scan worker plans small sibling groups locally. Larger groups share name planning across available workers in jobs of up to 512 names, even when sibling directories differ greatly in size. Sequence numbers are assigned from each sorted sibling group before its moves are applied. It completes discovery before applying changes, then renames children before their parents. At each depth, separate directories can rename concurrently, with the largest move groups scheduled first. Inside one directory, a single worker applies moves in dependency order. Use `OMP_NUM_THREADS` to limit the team size.
 
-Existing destinations are protected by Linux `renameat2(RENAME_NOREPLACE)`. Conflicting names, cycles of occupied names, unsupported filesystems and other failures are reported on stderr and produce a nonzero exit status. Independent renames can still succeed. By default, an input path containing a symlink component is skipped, including spellings such as `Alias/./`. With `-sym`, a directory link can lead outside an input tree. Each resolved directory is scanned once, and renaming an entry preserves the text stored in symlinks.
+Existing destinations are protected by Linux `renameat2(RENAME_NOREPLACE)`. Conflicting names, cycles of occupied names, unsupported filesystems and other failures are reported on stderr and produce a nonzero exit status. Independent renames can still succeed. `-c` transforms entries below each input directory; the input directory itself is unchanged. `-cp` also transforms each input directory. By default, an input path containing a symlink component is skipped, including spellings such as `Alias/./`. Without `-sym`, symlink entries found during traversal are skipped. With `-sym`, a directory link can lead outside an input tree; each resolved directory is scanned once, and renaming a symlink entry preserves its stored target text. Dangling and self-referential symlinks are treated as file entries with `-sym`.
 
-`-d0` leaves directory contents alone. `-cp` can still rename the input directory itself. `-d1` includes its immediate children.
+`-d0` leaves directory contents alone. `-cp` can still rename the input directory itself. `-d1` includes its immediate children. Specify the depth as either `-d1` or `-d 1`.
 
 ### Restoring original names
 
@@ -20,7 +20,7 @@ The journal records the original filename bytes for every successful move, inclu
 
 Modes such as `rsequence` work from the current spelling, even on files renamed by another tool. If `sequence` changed `52_Intro` to `001_Intro`, then `rsequence` produces `Intro`. Running `--undo` immediately after the recorded `sequence` batch restores `52_Intro`. For example, both `A B` and `A_B` yield `A_B` under `snake`. Removing sequence prefixes, date suffixes or `.bak` can also remove text present before the batch. Case normalization, word joining, extension removal and character filters all discard information. The `reverse` case toggle uses reciprocal Unicode case pairs and preserves characters with asymmetric mappings, including Greek final sigma.
 
-Minimal I/O writes, since `v1.0.4+` it checks and renames only when necessary.
+Only entries whose transformed names differ are submitted for renaming. Renames use filesystem metadata operations and preserve file contents, hard links and symlink target text.
 
 Default and recommended installation path is `~/.local/bin/bulk_rename++`, no need to run as `ROOT` unless of course you know what you are doing.
 
@@ -52,14 +52,14 @@ bulk_rename++ --undo FILE
 Options: 
 - `--journal FILE` records a rename batch in a new file outside the rename tree.
 - `--undo FILE` immediately restores names from that journal. Supply the journal as its only argument.
-- `-d` stands for recursion depth level (optional).
+- `-d N` or `-dN` sets recursion depth; `0` leaves contents untouched, and `1` includes immediate children.
 - `-fi` stands for exclusive file renaming (optional).
 - `-fo` stands for exclusive folder renaming (optional).
 - `-ni` stands for enabling headless mode (optional).
 - `-sym` stands for treating symlinks like regular files or folders (optional).
 - `-c` option stands for case set.
 - `-ce` option stands for case set for file extensions.
-- `-cp` option stands for case set including the lowest parent dir(s).
+- `-cp` also renames each explicitly supplied input directory when folders are selected; `-fi` excludes them.
 - `-v` or `--verbose` option stands for enabling verbose output without skipped files/folders (optional).
 - `-vs` option stands for enabling verbose output with skipped files/folders (optional).
 - `-vso` option stands for enabling verbose output with skipped files/folders only (optional).
@@ -120,6 +120,6 @@ More info here: https://wiki.winehq.org/Case_Insensitive_Filenames.
 
 ### Tests
 
-Run `make test` to build the renamer and run all 25 CLI regression tests with the C++17 runner. Set `OMP_NUM_THREADS` to exercise a specific worker limit.
+Run `make test` to build the renamer and run all 26 CLI regression tests with the C++17 runner. Coverage includes mode behavior, destination conflicts, symlinks (including dangling links), undo journals, traversal depth, Unicode filenames and interruption behavior. Set `OMP_NUM_THREADS` to exercise a specific worker limit.
 
 To compare two builds, run `make benchmark-runner`, then `./obj/tests/benchmark_threads /path/to/old/bulk_rename++ ./bulk_rename++`. The benchmark creates temporary flat, wide, deep, four-directory and uneven trees, runs a warm-up and five timed repetitions per worker limit, and reports median elapsed milliseconds. Set `TMPDIR` to select the filesystem.
