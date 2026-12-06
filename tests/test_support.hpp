@@ -9,6 +9,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <vector>
 #include <fcntl.h>
@@ -49,6 +50,21 @@ inline std::string read(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
     if (!in) throw std::runtime_error("cannot read " + path.string());
     return {std::istreambuf_iterator<char>(in), {}};
+}
+
+inline std::string strip_ansi(std::string_view input) {
+    std::string output;
+    output.reserve(input.size());
+    for (size_t i = 0; i < input.size();) {
+        if (input[i] == '\033' && i + 1 < input.size() && input[i + 1] == '[') {
+            i += 2;
+            while (i < input.size() && !(input[i] >= '@' && input[i] <= '~')) ++i;
+            if (i < input.size()) ++i;
+        } else {
+            output += input[i++];
+        }
+    }
+    return output;
 }
 
 // Use argv directly so spaces and shell metacharacters stay part of a filename.

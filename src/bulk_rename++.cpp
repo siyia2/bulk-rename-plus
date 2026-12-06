@@ -175,17 +175,20 @@ std::string example_transform(const std::string& mode, std::string word, bool ce
 // Main function
 int main(int argc, char *argv[]) {
     if (!std::setlocale(LC_CTYPE, "C.UTF-8") && !std::setlocale(LC_CTYPE, "C.utf8")) {
-        print_error("A UTF-8 C locale is required for filename conversions.");
+        print_error("\033[1;91mError\033[0m: A UTF-8 C locale is required for filename conversions.");
         return 1;
     }
     if (argc > 1 && std::string(argv[1]) == "--undo") {
-        if (argc != 3) { print_error("Usage: bulk_rename++ --undo FILE"); return 1; }
+        if (argc != 3) {
+            print_error("\033[1;91mError\033[0m: Usage: bulk_rename++ --undo FILE");
+            return 1;
+        }
         try {
             RenameJournal journal;
             journal.undo(argv[2]);
             return 0;
         } catch (const std::exception& e) {
-            print_error(e.what());
+            print_error("\033[1;91mError\033[0m: " + std::string(e.what()));
             return 1;
         }
     }
@@ -230,7 +233,7 @@ int main(int argc, char *argv[]) {
         std::string arg(argv[i]);
         if (arg == "--journal") {
             if (!journal_path.empty() || ++i == argc || !*argv[i]) {
-                print_error("Supply one new journal filename after --journal.");
+                print_error("\033[1;91mError\033[0m: Supply one new journal filename after --journal.");
                 return 1;
             }
             journal_path = argv[i];
@@ -344,7 +347,7 @@ int main(int argc, char *argv[]) {
     std::string result = example_transform(case_input, word, ce_flag);
 
     if (paths.empty() || (ce_flag && (fi_flag || fo_flag))) {
-        print_error("Supply directory paths and use -fi/-fo only with -c or -cp.");
+        print_error("\033[1;91mError\033[0m: Supply directory paths and use -fi/-fo only with -c or -cp.");
         return 1;
     }
 

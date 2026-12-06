@@ -73,7 +73,7 @@ void sequence_roundtrip(Fixture& f) {
     int position = 0;
     for (const auto& name : original)
         CHECK(read(f.root / (padded(++position) + "_" + name)) == name);
-    CHECK(f.invoke({"-v", "-c", "sequence"}).find("Renamed: 0 file(s)") != string::npos);
+    CHECK(strip_ansi(f.invoke({"-v", "-c", "sequence"})).find("Renamed: 0 file(s)") != string::npos);
     f.invoke({"-c", "rsequence"});
     original.insert("Sub");
     CHECK(names(f.root) == original);
@@ -308,7 +308,7 @@ void wide_mixed_outcomes(Fixture& f) {
         write(dir / "File0.txt", "existing");
     }
     auto output = f.invoke({"-vs", "-ce", "lower"}, 1);
-    CHECK(output.find("Renamed: 744 file(s) | Skipped: 24 file(s) | Errors: 24") != string::npos);
+    CHECK(strip_ansi(output).find("Renamed: 744 file(s) | Skipped: 24 file(s) | Errors: 24") != string::npos);
     for (int i = 0; i < 24; ++i) {
         auto dir = f.root / ("Branch" + to_string(i));
         CHECK(read(dir / "File0.txt") == "existing");
@@ -680,7 +680,7 @@ void interrupt_terminal(Fixture& f) {
     try {
         wait_for_output(master, "(y/n)");
         CHECK(::write(master, "y\n", 2) == 2);
-        wait_for_output(master, "Renamed ");
+        wait_for_output(master, "Renamed");
         CHECK(kill(pid, SIGINT) == 0);
     } catch (...) {
         kill(pid, SIGKILL);
